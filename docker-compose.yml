@@ -1,0 +1,130 @@
+# ============================================================
+# VisaEligibility Blog — Docker Compose
+# ============================================================
+# Production-ready stack: WordPress + MariaDB 11 + Redis.
+# Persistent volumes survive `docker compose down`.
+#
+# Usage:
+#   cp .env.example .env    # fill in your values
+#   docker compose up -d
+#   open http://localhost:8080
+#
+# For production on Coolify:
+#   - Use this file as a REFERENCE only.
+#   - Coolify manages its own compose services.
+#   - See coolify/deployment.md for the full guide.
+# ============================================================
+
+services:
+  # ── WordPress ─────────────────────────────────────────
+  wordpress:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: visaeligibility-blog
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    environment:
+      # Database
+      WORDPRESS_DB_HOST: mysql
+      WORDPRESS_DB_NAME: ${WORDPRESS_DB_NAME:-visaeligibility}
+      WORDPRESS_DB_USER: ${WORDPRESS_DB_USER:-wordpress}
+      WORDPRESS_DB_PASSWORD: ${WORDPRESS_DB_PASSWORD}
+      WORDPRESS_TABLE_PREFIX: ${WORDPRESS_TABLE_PREFIX:-wp_}
+      # Site identity
+      WORDPRESS_SITE_URL: ${WP_SITE_URL:-https://visapermit.xyz}
+      # PHP tuning (overrides base image defaults)
+      PHP_UPLOAD_MAX_FILESIZE: ${PHP_UPLOAD_MAX_FILESIZE:-256M}
+      PHP_POST_MAX_SIZE: ${PHP_POST_MAX_SIZE:-256M}
+      PHP_MEMORY_LIMIT: ${PHP_MEMORY_LIMIT:-512M}
+      # Debug (0 = off, 1 = on — NEVER on in production)
+      WORDPRESS_DEBUG: ${WORDPRESS_DEBUG:-0}
+      # Redis (optional — enables object cache when redis-cache plugin is active)
+      WP_REDIS_HOST: redis
+      WP_REDIS_PORT: 6379
+    volumes:
+      # Persistent WordPress data (themes, plugins, uploads)
+      - wordpress_data:/var/www/html
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    networks:
+      - visaeligibility-net
+
+  # ── MariaDB 11 ────────────────────────────────────────
+  mysql:
+    image: mariadb:11
+    container_name: visaeligibility-mysql
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD}
+      MARIADB_DATABASE: ${WORDPRESS_DB_NAME:-visaeligibility}
+      MARIADB_USER: ${WORDPRESS_DB_USER:-wordpress}
+      MARIADB_PASSWORD: ${WORDPRESS_DB_PASSWORD}
+      MARIADB_INITDB_SKIP_TZINFO: 1
+    command: >
+      --max_connections=100
+      --innodb_buffer_pool_size=256M
+      --innodb_log_file_size=64M
+      --innodb_flush_log_at_trx_commit=2
+      --innodb_flush_method=O_DIRECT
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_unicode_ci
+      --max_allowed_packet=64M
+      --wait_timeout=600
+      --interactive_timeout=600
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      start_period: 30s
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - visaeligibility-net
+
+  # ── Redis ──────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: visaeligibility-redis
+    restart: unless-stopped
+    command: >
+      redis-server
+      --maxmemory 128mb
+      --maxmemory-policy allkeys-lru
+      --save ""
+      --appendonly no
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - visaeligibility-net
+
+# ── Named volumes ────────────────────────────────────────
+volumes:
+  wordpress_data:
+    name: visaeligibility-wordpress-data
+  mysql_data:
+    name: visaeligibility-mysql-data
+  redis_data:
+    name: visaeligibility-redis-data
+
+# ── Network ─────────────────────────────────────────────
+networks:
+  visaeligibility-net:
+    name: visaeligibility-net
+    driver: bridge
